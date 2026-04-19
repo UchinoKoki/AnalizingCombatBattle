@@ -1,0 +1,511 @@
+ <!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Scouter Cyber Battle - Heavy Impact Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Face API.js -->
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+    <style>
+        body {
+            background-color: #050505;
+            color: #00ff41;
+            font-family: 'Courier New', Courier, monospace;
+            overflow: hidden;
+            margin: 0;
+            user-select: none;
+        }
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        video, canvas {
+            position: absolute;
+            border-radius: 8px;
+            will-change: transform;
+        }
+        .scouter-ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            background-color: #00ff41;
+            border-radius: 50%;
+            margin-right: 8px;
+            animation: blink 1s infinite;
+        }
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        .loading-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.9);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+        }
+        .battle-log {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0, 20, 0, 0.85);
+            padding: 12px;
+            border: 1px solid #00ff41;
+            font-size: 12px;
+            width: 320px;
+            z-index: 20;
+            backdrop-filter: blur(4px);
+        }
+        #audio-prompt {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 255, 65, 0.2);
+            border: 2px solid #00ff41;
+            padding: 20px;
+            z-index: 200;
+            text-align: center;
+            cursor: pointer;
+            display: none;
+            backdrop-filter: blur(10px);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading" class="loading-overlay">
+        <div class="text-xl mb-4 tracking-widest">CALIBRATING OPTICAL SENSORS...</div>
+        <div class="w-48 bg-gray-800 h-1 rounded-full overflow-hidden">
+            <div id="progress" class="bg-green-500 h-full w-0 transition-all duration-300"></div>
+        </div>
+    </div>
+
+    <!-- オーディオ有効化ボタン -->
+    <div id="audio-prompt" onclick="enableAudio()">
+        <div class="text-xl font-bold mb-2">SYNC AUDIO STREAM</div>
+        <div class="text-sm opacity-70">[ CLICK TO INITIALIZE SCOUTER SOUNDS ]</div>
+    </div>
+
+    <div id="container">
+        <div class="scouter-ui">
+            <div class="text-lg font-bold tracking-tighter"><span class="status-dot"></span>V9.3-IMPACT [BATTLE_LINK]</div>
+        </div>
+        
+        <div id="log" class="battle-log">
+            <div id="log-content" class="opacity-80 text-[10px]">ANALYZING COMBAT DATA...</div>
+        </div>
+        
+        <video id="video" autoplay muted playsinline></video>
+        <canvas id="overlay"></canvas>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('overlay');
+        const loading = document.getElementById('loading');
+        const progress = document.getElementById('progress');
+        const logContent = document.getElementById('log-content');
+        
+        let audioCtx;
+        let isAudioEnabled = false;
+        const BP_AWAKEN_THRESHOLD = 50000;
+        const BASE_DAMAGE_PER_SEC = 2500;
+
+        let frameCount = 0;
+        const INFERENCE_SKIP = 1; 
+        let lastDetections = [];
+        let screenShake = 0; // 画面の揺れ強度
+
+        const TYPES = [
+            { name: 'FIRE', color: '#ff4400', beats: 'GRASS' },
+            { name: 'WATER', color: '#00aaff', beats: 'FIRE' },
+            { name: 'GRASS', color: '#44ff00', beats: 'WATER' },
+            { name: 'LIGHTNING', color: '#ffff00', beats: 'WATER' },
+            { name: 'DARK', color: '#aa00ff', beats: 'PSYCHIC' },
+            { name: 'PSYCHIC', color: '#ff00ff', beats: 'LIGHTNING' },
+            { name: 'CYBER', color: '#00ffff', beats: 'DARK' }
+        ];
+
+        let tracker = [];
+        let explosions = [];
+
+        async function enableAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                await audioCtx.resume();
+            }
+            isAudioEnabled = true;
+            document.getElementById('audio-prompt').style.display = 'none';
+        }
+
+        async function playSound(type) {
+            if (!isAudioEnabled || !audioCtx) return;
+            if (audioCtx.state === 'suspended') {
+                await audioCtx.resume();
+            }
+
+            const now = audioCtx.currentTime;
+            const gain = audioCtx.createGain();
+            gain.connect(audioCtx.destination);
+
+            if (type === 'battle') {
+                const osc = audioCtx.createOscillator();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150 + Math.random() * 200, now);
+                gain.gain.setValueAtTime(0.008, now);
+                gain.gain.linearRampToValueAtTime(0, now + 0.05);
+                osc.connect(gain);
+                osc.start(now);
+                osc.stop(now + 0.05);
+            } else if (type === 'explosion') {
+                // 長く響く爆発音（ブゥぅーーーん）
+                const osc1 = audioCtx.createOscillator();
+                const osc2 = audioCtx.createOscillator();
+                const noise = audioCtx.createOscillator(); // ノイズ成分用
+                
+                osc1.type = 'triangle';
+                osc2.type = 'sine';
+                noise.type = 'sawtooth';
+
+                const duration = 3.0; // 3秒間持続
+
+                osc1.frequency.setValueAtTime(80, now);
+                osc1.frequency.exponentialRampToValueAtTime(15, now + duration);
+                
+                osc2.frequency.setValueAtTime(45, now);
+                osc2.frequency.exponentialRampToValueAtTime(5, now + duration * 1.2);
+                
+                noise.frequency.setValueAtTime(120, now);
+                noise.frequency.exponentialRampToValueAtTime(20, now + 1.0);
+
+                gain.gain.setValueAtTime(0.8, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+                
+                osc1.connect(gain);
+                osc2.connect(gain);
+                noise.connect(gain);
+
+                osc1.start(now);
+                osc2.start(now);
+                noise.start(now);
+                
+                osc1.stop(now + duration);
+                osc2.stop(now + duration);
+                noise.stop(now + duration);
+            }
+        }
+
+        async function init() {
+            try {
+                const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+                await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+                await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
+                progress.style.width = "100%";
+                document.getElementById('audio-prompt').style.display = 'block';
+                startVideo();
+            } catch (err) {
+                console.error("Initialization error:", err);
+            }
+        }
+
+        function startVideo() {
+            navigator.mediaDevices.getUserMedia({ 
+                video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } 
+            })
+            .then(stream => {
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play().then(() => {
+                        loading.style.display = 'none';
+                        setupCanvas();
+                        processVideo();
+                    });
+                };
+            })
+            .catch(err => console.error("Camera access error:", err));
+        }
+
+        function setupCanvas() {
+            const videoWidth = video.videoWidth;
+            const videoHeight = video.videoHeight;
+            if (videoWidth === 0 || videoHeight === 0) return;
+            const scale = Math.min(window.innerWidth / videoWidth, window.innerHeight / videoHeight);
+            canvas.width = videoWidth * scale;
+            canvas.height = videoHeight * scale;
+            video.width = canvas.width;
+            video.height = canvas.height;
+        }
+
+        function createNewPerson(box) {
+            return {
+                id: Math.random().toString(36).substr(2, 4).toUpperCase(),
+                power: 25000,
+                type: TYPES[Math.floor(Math.random() * TYPES.length)],
+                box: box,
+                lastSeen: Date.now(),
+                isExploding: false,
+                expressions: { neutral: 1 }
+            };
+        }
+
+        function triggerBigExplosion(x, y) {
+            const particleCount = 80; // パーティクル増量
+            const particles = [];
+            for(let i=0; i<particleCount; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 2 + Math.random() * 15;
+                particles.push({
+                    x: 0, y: 0,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    size: 5 + Math.random() * 12,
+                    color: `hsl(${10 + Math.random() * 50}, 100%, 50%)`
+                });
+            }
+            explosions.push({
+                x: x, y: y,
+                start: Date.now(),
+                particles: particles,
+                duration: 2500 // 演出時間も少し延長
+            });
+            screenShake = 30; // 画面シェイク開始
+        }
+
+        function drawEnhancedExplosion(ctx, explosion, now) {
+            const elapsed = now - explosion.start;
+            const progress = elapsed / explosion.duration;
+            const alpha = Math.max(0, 1 - progress);
+
+            ctx.save();
+            ctx.translate(explosion.x, explosion.y);
+
+            // フラッシュ
+            if (progress < 0.15) {
+                const flashRadius = Math.max(0, 500 * (1 - progress * 6.6));
+                if (flashRadius > 0) {
+                    ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, flashRadius, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // 衝撃波（多重構造）
+            for(let i=0; i<2; i++) {
+                const shockRadius = Math.max(0, progress * (700 + i * 200));
+                if (shockRadius > 0) {
+                    ctx.strokeStyle = `rgba(255, 255, 200, ${alpha * 0.4})`;
+                    ctx.lineWidth = 12 - i * 6;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, shockRadius, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+            }
+
+            // パーティクル
+            explosion.particles.forEach(p => {
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vx *= 0.96;
+                p.vy *= 0.96;
+
+                const glowSize = Math.max(0, p.size * (1 + progress * 4));
+                ctx.fillStyle = p.color;
+                ctx.globalAlpha = alpha;
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = p.color;
+                ctx.fillRect(p.x, p.y, glowSize, glowSize);
+            });
+
+            ctx.restore();
+        }
+
+        function drawHighDensityHair(ctx, box) {
+            const tx = box.x + box.width / 2;
+            const ty = box.y;
+            const density = 25; 
+            ctx.save();
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = "#ffff00";
+            for(let i=0; i < density; i++) {
+                const offset = (i - (density / 2)) * (box.width / density);
+                const h = 60 + Math.random() * 100;
+                const w = 15 + Math.random() * 15;
+                ctx.fillStyle = `rgba(255, ${180 + Math.random()*75}, 0, 0.95)`;
+                ctx.beginPath();
+                ctx.moveTo(tx + offset - w, ty);
+                ctx.quadraticCurveTo(tx + offset, ty - h * 1.4, tx + offset + w, ty);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        async function processVideo() {
+            const ctx = canvas.getContext('2d', { alpha: false });
+            let lastTime = Date.now();
+
+            async function loop() {
+                if (video.paused || video.ended || video.readyState < 2 || canvas.width === 0 || canvas.height === 0) {
+                    requestAnimationFrame(loop);
+                    return;
+                }
+
+                const now = Date.now();
+                const deltaTime = (now - lastTime) / 1000;
+                lastTime = now;
+
+                if (frameCount % INFERENCE_SKIP === 0) {
+                    const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.3 })).withFaceExpressions();
+                    if (canvas.width > 0 && canvas.height > 0) {
+                        lastDetections = faceapi.resizeResults(detections, { width: canvas.width, height: canvas.height });
+                    }
+                }
+                frameCount++;
+
+                // 背景描画（シェイク適用）
+                ctx.save();
+                if (screenShake > 0) {
+                    const sx = (Math.random() - 0.5) * screenShake;
+                    const sy = (Math.random() - 0.5) * screenShake;
+                    ctx.translate(sx, sy);
+                    screenShake *= 0.92; // 揺れを減衰
+                    if (screenShake < 0.5) screenShake = 0;
+                }
+
+                ctx.fillStyle = "#050505";
+                ctx.fillRect(-50, -50, canvas.width + 100, canvas.height + 100);
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                const currentTargets = [];
+                lastDetections.forEach(det => {
+                    const box = det.detection.box;
+                    let match = tracker.find(t => {
+                        const tc = { x: t.box.x + t.box.width/2, y: t.box.y + t.box.height/2 };
+                        const dist = Math.sqrt(Math.pow(box.x + box.width/2 - tc.x, 2) + Math.pow(box.y + box.height/2 - tc.y, 2));
+                        return dist < 120;
+                    });
+
+                    if (match) {
+                        match.box = {
+                            x: match.box.x * 0.6 + box.x * 0.4,
+                            y: match.box.y * 0.6 + box.y * 0.4,
+                            width: match.box.width * 0.6 + box.width * 0.4,
+                            height: match.box.height * 0.6 + box.height * 0.4
+                        };
+                        match.lastSeen = now;
+                        if (det.expressions) match.expressions = det.expressions;
+                    } else {
+                        match = createNewPerson(box);
+                        tracker.push(match);
+                    }
+                    if (!match.isExploding) currentTargets.push(match);
+                });
+
+                tracker = tracker.filter(t => now - t.lastSeen < 1500);
+
+                currentTargets.forEach(t => {
+                    const e = t.expressions || {};
+                    const boost = (Math.pow(e.happy||0, 2)*1200) + (Math.pow(e.angry||0, 2)*1500) + (Math.pow(e.surprised||0, 2)*1300);
+                    t.power = Math.min(999999, (t.power || 0) + boost);
+                });
+
+                if (currentTargets.length >= 2) {
+                    let logStr = "";
+                    for (let i=0; i<currentTargets.length; i++) {
+                        for (let j=i+1; j<currentTargets.length; j++) {
+                            const p1 = currentTargets[i], p2 = currentTargets[j];
+                            let e1 = p1.power, e2 = p2.power;
+                            if (p1.type.beats === p2.type.name) e1 *= 1.4;
+                            if (p2.type.beats === p1.type.name) e2 *= 1.4;
+                            const p1Win = e1 > e2;
+                            const diff = Math.max(1, Math.min(5, Math.abs(e1-e2)/12000));
+                            p1.power -= BASE_DAMAGE_PER_SEC * (p1Win ? 1 : diff*1.8) * deltaTime;
+                            p2.power -= BASE_DAMAGE_PER_SEC * (p1Win ? diff*1.8 : 1) * deltaTime;
+                            
+                            const c1 = {x: p1.box.x+p1.box.width/2, y: p1.box.y+p1.box.height/2};
+                            const c2 = {x: p2.box.x+p2.box.width/2, y: p2.box.y+p2.box.height/2};
+                            
+                            ctx.beginPath();
+                            ctx.strokeStyle = p1Win ? p1.type.color : p2.type.color;
+                            ctx.lineWidth = 4;
+                            ctx.moveTo(c1.x, c1.y);
+                            for(let m=0; m<4; m++) {
+                                ctx.lineTo(c1.x + (c2.x-c1.x)*(m/4) + (Math.random()-0.5)*60, c1.y + (c2.y-c1.y)*(m/4) + (Math.random()-0.5)*60);
+                            }
+                            ctx.lineTo(c2.x, c2.y);
+                            ctx.stroke();
+
+                            if (p1.power <= 0 || p2.power <= 0) {
+                                const v = p1.power <= 0 ? p1 : p2;
+                                if (!v.isExploding) {
+                                    v.isExploding = true;
+                                    triggerBigExplosion(v.box.x + v.box.width/2, v.box.y + v.box.height/2);
+                                    playSound('explosion');
+                                }
+                            }
+                            logStr += `⚔️ ${p1.id} vs ${p2.id} [RATE x${diff.toFixed(1)}]<br>`;
+                        }
+                    }
+                    logContent.innerHTML = logStr;
+                    playSound('battle');
+                }
+
+                currentTargets.forEach(t => {
+                    const { box, type, power, id } = t;
+                    if (power > BP_AWAKEN_THRESHOLD) drawHighDensityHair(ctx, box);
+                    ctx.strokeStyle = type.color;
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(box.x, box.y, box.width, box.height);
+                    ctx.fillStyle = "rgba(0,0,0,0.5)";
+                    ctx.fillRect(box.x, box.y - 65, 120, 60);
+                    ctx.fillStyle = type.color;
+                    ctx.font = 'bold 12px monospace';
+                    ctx.fillText(`ID: ${id}`, box.x + 5, box.y - 50);
+                    ctx.fillText(`TYPE: ${type.name}`, box.x + 5, box.y - 35);
+                    ctx.font = 'bold 36px monospace';
+                    ctx.fillText(Math.max(0, Math.floor(power)).toLocaleString(), box.x + 5, box.y - 5);
+                    ctx.fillStyle = "rgba(255,255,255,0.1)";
+                    ctx.fillRect(box.x, box.y + box.height + 10, box.width, 10);
+                    const ratio = Math.min(1, power/120000);
+                    ctx.fillStyle = ratio < 0.2 ? "#ff0000" : type.color;
+                    ctx.fillRect(box.x, box.y + box.height + 10, box.width * ratio, 10);
+                });
+
+                explosions = explosions.filter(e => {
+                    const elapsed = now - e.start;
+                    if (elapsed < e.duration) {
+                        drawEnhancedExplosion(ctx, e, now);
+                        return true;
+                    }
+                    return false;
+                });
+
+                ctx.restore(); // シェイク状態を解除
+                requestAnimationFrame(loop);
+            }
+            loop();
+        }
+
+        window.addEventListener('resize', setupCanvas);
+        window.onload = init;
+    </script>
+</body>
+</html>
